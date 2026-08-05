@@ -30,3 +30,4 @@ App Android che blocca con impronta digitale (o PIN/pattern di sistema) le app s
 - `LockActivity.kt` — mostra `BiometricPrompt` (impronta + fallback PIN/pattern di sistema).
 - `Prefs.kt` — persistenza della lista app protette tramite `SharedPreferences`.
 - `AppListAdapter.kt` — adapter RecyclerView per la lista.
+"# applockergit" 
