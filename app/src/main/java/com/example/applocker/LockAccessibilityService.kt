@@ -7,17 +7,21 @@ import android.view.accessibility.AccessibilityEvent
 /**
  * Servizio di Accessibilità: riceve una notifica ogni volta che cambia
  * la finestra in primo piano (apertura di un'app o cambio Activity).
- * Se il package appartiene alla lista delle app protette e non è stato
- * sbloccato di recente, lancia la LockActivity che mostra il prompt biometrico.
+ *
+ * Logica:
+ * - Quando l'utente ESCE da un'app protetta (il primo piano passa a un
+ *   package diverso), il suo sblocco viene invalidato immediatamente.
+ * - Quando l'utente ENTRA in un'app protetta che non risulta sbloccata,
+ *   parte la LockActivity con il prompt biometrico.
+ * - La deduplicazione degli eventi ripetuti per la stessa app in primo
+ *   piano avviene tramite `lastForegroundPackage`, senza bisogno di
+ *   variabili aggiuntive che potrebbero rimanere "bloccate" per errore.
  */
 class LockAccessibilityService : AccessibilityService() {
 
-    // Evita di richiamare LockActivity più volte per lo stesso evento
-    // mentre l'utente sta già autenticandosi.
-    private var currentlyPrompting: String? = null
-
-    // Ultima app rilevata in primo piano, usata per capire quando
-    // l'utente è effettivamente passato a un'altra app.
+    // Ultimo package rilevato in primo piano. Confrontandolo ad ogni
+    // evento, capiamo sia quando ignorare un evento ridondante (stessa
+    // app, es. navigazione interna) sia quando l'utente è davvero uscito.
     private var lastForegroundPackage: String? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -26,7 +30,8 @@ class LockAccessibilityService : AccessibilityService() {
 
         val packageName = event.packageName?.toString() ?: return
 
-        // Nessun cambio reale di app in primo piano: ignora l'evento
+        // Nessun cambio reale di app in primo piano (es. navigazione interna
+        // alla stessa app): ignora, non è né un'uscita né un ingresso.
         if (packageName == lastForegroundPackage) {
             return
         }
@@ -34,19 +39,19 @@ class LockAccessibilityService : AccessibilityService() {
         val previousPackage = lastForegroundPackage
         lastForegroundPackage = packageName
 
-        // L'utente ha lasciato un'app protetta per andare altrove:
-        // invalida subito il suo sblocco, così al rientro dovrà
-        // autenticarsi di nuovo.
+        // L'utente ha lasciato l'app precedente per andare altrove (inclusa
+        // la nostra app quando mostriamo il prompt, escludendo quel caso):
+        // invalida subito il suo sblocco, così al rientro dovrà autenticarsi
+        // di nuovo, sempre e comunque.
         if (previousPackage != null &&
-            previousPackage != packageName &&
             previousPackage != applicationContext.packageName
         ) {
             Prefs.invalidateUnlock(previousPackage)
         }
 
-        // Ignora la nostra stessa app (altrimenti la LockActivity si bloccherebbe da sola)
+        // Ignora la nostra stessa app in primo piano (es. mentre mostriamo
+        // il prompt biometrico, o quando l'utente apre Lanza Locker stesso).
         if (packageName == applicationContext.packageName) {
-            currentlyPrompting = null
             return
         }
 
@@ -54,15 +59,9 @@ class LockAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (Prefs.isRecentlyUnlocked(applicationContext, packageName)) {
+        if (Prefs.isUnlocked(packageName)) {
             return
         }
-
-        if (currentlyPrompting == packageName) {
-            return
-        }
-
-        currentlyPrompting = packageName
 
         val intent = Intent(this, LockActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
