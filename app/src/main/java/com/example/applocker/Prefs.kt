@@ -47,4 +47,10 @@ object Prefs {
         val last = lastUnlockTimestamps[packageName] ?: return false
         return System.currentTimeMillis() - last < getUnlockTimeoutMs(context)
     }
+
+    // Rimuove lo stato di sblocco per un'app: usata quando l'utente esce
+    // dall'app, così al rientro verrà richiesta di nuovo l'autenticazione.
+    fun invalidateUnlock(packageName: String) {
+        lastUnlockTimestamps.remove(packageName)
+    }
 }
