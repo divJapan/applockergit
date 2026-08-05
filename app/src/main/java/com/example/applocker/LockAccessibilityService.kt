@@ -14,10 +14,10 @@ import android.view.accessibility.AccessibilityEvent
  * Logica:
  * - Quando l'utente ESCE da un'app protetta, lo sblocco NON viene
  *   invalidato all'istante: viene programmata un'invalidazione ritardata
- *   di pochi millisecondi. Se prima che scada l'utente è già tornato
- *   nella stessa app (es. un visualizzatore interno, la tastiera che si
- *   apre/chiude, un passaggio momentaneo per un componente di sistema),
- *   l'invalidazione viene annullata e non viene richiesta l'impronta.
+ *   di 3 secondi. Se prima che scada l'utente è già tornato nella stessa
+ *   app (es. un visualizzatore interno, la tastiera che si apre/chiude,
+ *   un passaggio momentaneo per un componente di sistema), l'invalidazione
+ *   viene annullata e non viene richiesta l'impronta.
  * - Se invece l'utente resta davvero fuori dall'app per più del breve
  *   margine di tolleranza, l'invalidazione scatta e al rientro verrà
  *   richiesta di nuovo l'autenticazione.
@@ -31,9 +31,12 @@ class LockAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val pendingInvalidations = HashMap<String, Runnable>()
 
-    // Margine di tolleranza: cambi di finestra più brevi di questo non
-    // contano come una vera uscita dall'app.
-    private val GRACE_PERIOD_MS = 600L
+    // Margine di tolleranza: se l'utente torna nella stessa app entro
+    // questo tempo, non conta come una vera uscita e non verrà richiesta
+    // l'impronta. Se invece passano più di 3 secondi senza essere tornati,
+    // l'app viene considerata "lasciata" e al rientro richiederà di nuovo
+    // l'autenticazione.
+    private val GRACE_PERIOD_MS = 3000L
 
     // Package del launcher/home del dispositivo: non va mai bloccato,
     // anche per sicurezza nel caso risultasse ancora salvato per errore
