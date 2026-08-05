@@ -18,6 +18,9 @@ class AppListAdapter(
     private val onToggle: (AppEntry, Boolean) -> Unit
 ) : RecyclerView.Adapter<AppListAdapter.ViewHolder>() {
 
+    // Lista completa e non filtrata, usata come sorgente per la ricerca
+    private val allItems = mutableListOf<AppEntry>()
+
     inner class ViewHolder(val binding: ItemAppBinding) : RecyclerView.ViewHolder(binding.root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -34,6 +37,9 @@ class AppListAdapter(
         holder.binding.appSwitch.isChecked = item.locked
         holder.binding.appSwitch.setOnCheckedChangeListener { _, isChecked ->
             item.locked = isChecked
+            // Aggiorna anche lo stato nella lista completa, non filtrata,
+            // così la selezione non si perde quando si cancella la ricerca.
+            allItems.find { it.packageName == item.packageName }?.locked = isChecked
             onToggle(item, isChecked)
         }
     }
@@ -41,8 +47,23 @@ class AppListAdapter(
     override fun getItemCount(): Int = items.size
 
     fun submitList(newItems: List<AppEntry>) {
+        allItems.clear()
+        allItems.addAll(newItems)
         items.clear()
         items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
+    // Filtra la lista visibile in base al testo di ricerca, senza perdere
+    // la lista completa originale.
+    fun filter(query: String) {
+        val filtered = if (query.isBlank()) {
+            allItems
+        } else {
+            allItems.filter { it.label.contains(query, ignoreCase = true) }
+        }
+        items.clear()
+        items.addAll(filtered)
         notifyDataSetChanged()
     }
 }
