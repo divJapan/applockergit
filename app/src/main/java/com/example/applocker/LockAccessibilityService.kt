@@ -2,6 +2,9 @@ package com.example.applocker
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 
 /**
@@ -9,20 +12,37 @@ import android.view.accessibility.AccessibilityEvent
  * la finestra in primo piano (apertura di un'app o cambio Activity).
  *
  * Logica:
- * - Quando l'utente ESCE da un'app protetta (il primo piano passa a un
- *   package diverso), il suo sblocco viene invalidato immediatamente.
- * - Quando l'utente ENTRA in un'app protetta che non risulta sbloccata,
- *   parte la LockActivity con il prompt biometrico.
- * - La deduplicazione degli eventi ripetuti per la stessa app in primo
- *   piano avviene tramite `lastForegroundPackage`, senza bisogno di
- *   variabili aggiuntive che potrebbero rimanere "bloccate" per errore.
+ * - Quando l'utente ESCE da un'app protetta, lo sblocco NON viene
+ *   invalidato all'istante: viene programmata un'invalidazione ritardata
+ *   di pochi millisecondi. Se prima che scada l'utente è già tornato
+ *   nella stessa app (es. un visualizzatore interno, la tastiera che si
+ *   apre/chiude, un passaggio momentaneo per un componente di sistema),
+ *   l'invalidazione viene annullata e non viene richiesta l'impronta.
+ * - Se invece l'utente resta davvero fuori dall'app per più del breve
+ *   margine di tolleranza, l'invalidazione scatta e al rientro verrà
+ *   richiesta di nuovo l'autenticazione.
  */
 class LockAccessibilityService : AccessibilityService() {
 
-    // Ultimo package rilevato in primo piano. Confrontandolo ad ogni
-    // evento, capiamo sia quando ignorare un evento ridondante (stessa
-    // app, es. navigazione interna) sia quando l'utente è davvero uscito.
+    // Ultimo package rilevato in primo piano.
     private var lastForegroundPackage: String? = null
+
+    // Invalidazioni programmate ma non ancora eseguite, per package.
+    private val handler = Handler(Looper.getMainLooper())
+    private val pendingInvalidations = HashMap<String, Runnable>()
+
+    // Margine di tolleranza: cambi di finestra più brevi di questo non
+    // contano come una vera uscita dall'app.
+    private val GRACE_PERIOD_MS = 600L
+
+    // Package del launcher/home del dispositivo: non va mai bloccato,
+    // anche per sicurezza nel caso risultasse ancora salvato per errore
+    // tra le app protette.
+    private val homePackageName: String? by lazy {
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+    }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
@@ -30,8 +50,7 @@ class LockAccessibilityService : AccessibilityService() {
 
         val packageName = event.packageName?.toString() ?: return
 
-        // Nessun cambio reale di app in primo piano (es. navigazione interna
-        // alla stessa app): ignora, non è né un'uscita né un ingresso.
+        // Nessun cambio reale di app in primo piano: ignora.
         if (packageName == lastForegroundPackage) {
             return
         }
@@ -39,14 +58,29 @@ class LockAccessibilityService : AccessibilityService() {
         val previousPackage = lastForegroundPackage
         lastForegroundPackage = packageName
 
-        // L'utente ha lasciato l'app precedente per andare altrove (inclusa
-        // la nostra app quando mostriamo il prompt, escludendo quel caso):
-        // invalida subito il suo sblocco, così al rientro dovrà autenticarsi
-        // di nuovo, sempre e comunque.
+        // Siamo tornati su un package per cui era stata programmata
+        // un'invalidazione: era solo un passaggio transitorio, la annulliamo.
+        pendingInvalidations.remove(packageName)?.let { runnable ->
+            handler.removeCallbacks(runnable)
+        }
+
+        // L'utente ha lasciato l'app precedente: programma l'invalidazione
+        // del suo sblocco, ma non subito (vedi commento della classe).
         if (previousPackage != null &&
-            previousPackage != applicationContext.packageName
+            previousPackage != applicationContext.packageName &&
+            previousPackage != packageName
         ) {
-            Prefs.invalidateUnlock(previousPackage)
+            val runnable = Runnable {
+                Prefs.invalidateUnlock(previousPackage)
+                pendingInvalidations.remove(previousPackage)
+            }
+            pendingInvalidations[previousPackage] = runnable
+            handler.postDelayed(runnable, GRACE_PERIOD_MS)
+        }
+
+        // Il launcher/home non va mai bloccato.
+        if (packageName == homePackageName) {
+            return
         }
 
         // Ignora la nostra stessa app in primo piano (es. mentre mostriamo
