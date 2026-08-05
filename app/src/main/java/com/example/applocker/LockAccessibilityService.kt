@@ -3,40 +3,31 @@ package com.example.applocker
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Handler
-import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * Servizio di Accessibilità: riceve una notifica ogni volta che cambia
  * la finestra in primo piano (apertura di un'app o cambio Activity).
  *
  * Logica:
- * - Quando l'utente ESCE da un'app protetta, lo sblocco NON viene
- *   invalidato all'istante: viene programmata un'invalidazione ritardata
- *   di 3 secondi. Se prima che scada l'utente è già tornato nella stessa
- *   app (es. un visualizzatore interno, la tastiera che si apre/chiude,
- *   un passaggio momentaneo per un componente di sistema), l'invalidazione
- *   viene annullata e non viene richiesta l'impronta.
- * - Se invece l'utente resta davvero fuori dall'app per più del breve
- *   margine di tolleranza, l'invalidazione scatta e al rientro verrà
- *   richiesta di nuovo l'autenticazione.
+ * - Ogni evento viene prima controllato in base al TIPO di finestra a cui
+ *   appartiene, non in base a un tempo trascorso. Android distingue le
+ *   finestre "applicazione" (TYPE_APPLICATION, una vera app a schermo)
+ *   dalle finestre di sistema come la tastiera (TYPE_INPUT_METHOD), popup
+ *   e overlay (TYPE_SYSTEM, TYPE_ACCESSIBILITY_OVERLAY), divisore per lo
+ *   schermo diviso, ecc. Solo le finestre di tipo applicazione vengono
+ *   considerate un vero cambio di app: tastiera e overlay di sistema
+ *   vengono ignorati a monte, quindi non causano mai richieste di impronta
+ *   indesiderate, indipendentemente da quanto restano aperti.
+ * - Quando invece rileviamo un vero cambio verso un'altra app (o la home),
+ *   lo sblocco dell'app lasciata viene invalidato subito: al rientro
+ *   richiederà sempre e comunque l'autenticazione, senza ritardi artificiali.
  */
 class LockAccessibilityService : AccessibilityService() {
 
-    // Ultimo package rilevato in primo piano.
+    // Ultimo package di tipo "applicazione" rilevato in primo piano.
     private var lastForegroundPackage: String? = null
-
-    // Invalidazioni programmate ma non ancora eseguite, per package.
-    private val handler = Handler(Looper.getMainLooper())
-    private val pendingInvalidations = HashMap<String, Runnable>()
-
-    // Margine di tolleranza: se l'utente torna nella stessa app entro
-    // questo tempo, non conta come una vera uscita e non verrà richiesta
-    // l'impronta. Se invece passano più di 3 secondi senza essere tornati,
-    // l'app viene considerata "lasciata" e al rientro richiederà di nuovo
-    // l'autenticazione.
-    private val GRACE_PERIOD_MS = 3000L
 
     // Package del launcher/home del dispositivo: non va mai bloccato,
     // anche per sicurezza nel caso risultasse ancora salvato per errore
@@ -53,6 +44,13 @@ class LockAccessibilityService : AccessibilityService() {
 
         val packageName = event.packageName?.toString() ?: return
 
+        // Scarta a monte gli eventi che non provengono da una vera finestra
+        // applicativa: tastiera, popup di sistema, overlay, divisore per lo
+        // schermo diviso. Questi non rappresentano mai un'uscita dall'app.
+        if (!isRealApplicationWindow(event)) {
+            return
+        }
+
         // Nessun cambio reale di app in primo piano: ignora.
         if (packageName == lastForegroundPackage) {
             return
@@ -61,24 +59,10 @@ class LockAccessibilityService : AccessibilityService() {
         val previousPackage = lastForegroundPackage
         lastForegroundPackage = packageName
 
-        // Siamo tornati su un package per cui era stata programmata
-        // un'invalidazione: era solo un passaggio transitorio, la annulliamo.
-        pendingInvalidations.remove(packageName)?.let { runnable ->
-            handler.removeCallbacks(runnable)
-        }
-
-        // L'utente ha lasciato l'app precedente: programma l'invalidazione
-        // del suo sblocco, ma non subito (vedi commento della classe).
-        if (previousPackage != null &&
-            previousPackage != applicationContext.packageName &&
-            previousPackage != packageName
-        ) {
-            val runnable = Runnable {
-                Prefs.invalidateUnlock(previousPackage)
-                pendingInvalidations.remove(previousPackage)
-            }
-            pendingInvalidations[previousPackage] = runnable
-            handler.postDelayed(runnable, GRACE_PERIOD_MS)
+        // L'utente ha lasciato davvero l'app precedente per un'altra app
+        // vera (o la home): invalida subito il suo sblocco.
+        if (previousPackage != null && previousPackage != applicationContext.packageName) {
+            Prefs.invalidateUnlock(previousPackage)
         }
 
         // Il launcher/home non va mai bloccato.
@@ -105,6 +89,22 @@ class LockAccessibilityService : AccessibilityService() {
             putExtra(LockActivity.EXTRA_TARGET_PACKAGE, packageName)
         }
         startActivity(intent)
+    }
+
+    /**
+     * Verifica se l'evento appartiene a una vera finestra applicativa
+     * (TYPE_APPLICATION), distinguendola da tastiera, overlay e altre
+     * finestre di sistema che non rappresentano un cambio di app reale.
+     *
+     * Se per qualche motivo non riusciamo a determinare il tipo di finestra
+     * (es. finestra già chiusa nel frattempo), trattiamo l'evento come
+     * valido per sicurezza, così da non "nascondere" mai un'uscita vera.
+     */
+    private fun isRealApplicationWindow(event: AccessibilityEvent): Boolean {
+        val windowId = event.windowId
+        val windowList = windows ?: return true
+        val matchingWindow = windowList.firstOrNull { it.id == windowId } ?: return true
+        return matchingWindow.type == AccessibilityWindowInfo.TYPE_APPLICATION
     }
 
     override fun onInterrupt() {
